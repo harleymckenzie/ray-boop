@@ -1,21 +1,30 @@
 // Simplified script manager that uses the imported script registry
 // No file system access needed - all scripts are imported directly
 
+import { Icon } from "@raycast/api";
 import {
   getScript,
   searchScripts,
-  scriptKeys,
+  getScriptKeys,
   getCategories,
   getScriptsByCategory,
   executeScript,
+  reloadCustomScripts,
 } from "./scriptRegistry";
 
 export class BoopScriptManager {
   /**
-   * Get all available script names
+   * Get all available script names (built-in + custom)
    */
   static getAvailableScripts(): string[] {
-    return scriptKeys;
+    return getScriptKeys();
+  }
+
+  /**
+   * Force reload custom scripts from disk
+   */
+  static reloadCustomScripts(): void {
+    reloadCustomScripts();
   }
 
   /**
@@ -25,7 +34,7 @@ export class BoopScriptManager {
     name: string;
     description: string;
     author: string;
-    icon: string;
+    icon: string | Icon;
     tags: string;
     category: string;
   } | null {

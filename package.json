@@ -5,6 +5,9 @@
   "description": "Port of Boop to Raycast. Run any Boop script on clipboard content.",
   "icon": "extension-icon.png",
   "author": "nathan_schwermann",
+  "contributors": [
+    "harleymckenzie"
+  ],
   "categories": [
     "Productivity",
     "Developer Tools"
@@ -25,6 +28,13 @@
           "type": "checkbox",
           "required": false,
           "default": true
+        },
+        {
+          "name": "customScriptsPath",
+          "title": "Custom Scripts Path",
+          "description": "Path to a directory containing custom Boop scripts (.js files). Scripts must use the standard Boop script format with a metadata header.",
+          "type": "directory",
+          "required": false
         }
       ]
     }

@@ -1,11 +1,14 @@
 // Script registry that imports all Boop scripts directly as ES modules
 // This provides access to all scripts with proper metadata and icons
 
+import { getPreferenceValues, Icon } from "@raycast/api";
+import { loadCustomScripts, CustomScript } from "./customScriptLoader";
+
 interface ScriptMetadata {
   name: string;
   description: string;
   author: string;
-  icon: string;
+  icon: string | Icon;
   tags: string;
   category: string;
   api?: number;
@@ -902,24 +905,71 @@ export const scripts: Record<string, BoopScript> = {
   ),
 };
 
+// Custom scripts loaded from user-configured directory
+let customScriptsCache: Map<string, CustomScript> | null = null;
+let customScriptsPath: string | null = null;
+
+function getCustomScripts(): Map<string, CustomScript> {
+  try {
+    const prefs = getPreferenceValues<{ customScriptsPath?: string }>();
+    const configuredPath = prefs.customScriptsPath;
+
+    if (!configuredPath) {
+      customScriptsCache = new Map();
+      customScriptsPath = null;
+      return customScriptsCache;
+    }
+
+    // Reload if path changed or not yet loaded
+    if (configuredPath !== customScriptsPath || !customScriptsCache) {
+      customScriptsPath = configuredPath;
+      customScriptsCache = loadCustomScripts(configuredPath);
+    }
+
+    return customScriptsCache;
+  } catch {
+    return new Map();
+  }
+}
+
+export function reloadCustomScripts(): void {
+  customScriptsCache = null;
+}
+
+function getAllScripts(): Record<string, BoopScript> {
+  const custom = getCustomScripts();
+  if (custom.size === 0) return scripts;
+
+  const merged: Record<string, BoopScript> = { ...scripts };
+  for (const [key, script] of custom) {
+    merged[key] = script;
+  }
+  return merged;
+}
+
 // Get all script keys
+export function getScriptKeys(): string[] {
+  return Object.keys(getAllScripts());
+}
+
+// Legacy export for backward compatibility
 export const scriptKeys = Object.keys(scripts);
 
 // Get scripts by category
 export function getScriptsByCategory(category: string): BoopScript[] {
-  return Object.values(scripts).filter((script) => script.metadata.category === category);
+  return Object.values(getAllScripts()).filter((script) => script.metadata.category === category);
 }
 
 // Get all categories
 export function getCategories(): string[] {
-  const categories = new Set(Object.values(scripts).map((script) => script.metadata.category));
+  const categories = new Set(Object.values(getAllScripts()).map((script) => script.metadata.category));
   return Array.from(categories).sort();
 }
 
 // Search scripts by name or tags
 export function searchScripts(query: string): BoopScript[] {
   const lowerQuery = query.toLowerCase();
-  return Object.values(scripts).filter(
+  return Object.values(getAllScripts()).filter(
     (script) =>
       script.metadata.name.toLowerCase().includes(lowerQuery) ||
       script.metadata.tags.toLowerCase().includes(lowerQuery) ||
@@ -929,13 +979,14 @@ export function searchScripts(query: string): BoopScript[] {
 
 // Get script by key
 export function getScript(key: string): BoopScript | undefined {
-  return scripts[key];
+  return getAllScripts()[key];
 }
 
 // Execute a script
 export function executeScript(key: string, text: string): Promise<{ text: string; info?: string; error?: string }> {
   return new Promise((resolve, reject) => {
-    const script = scripts[key];
+    const allScripts = getAllScripts();
+    const script = allScripts[key];
     if (!script) {
       reject(new Error(`Script '${key}' not found`));
       return;

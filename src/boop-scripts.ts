@@ -2,6 +2,7 @@ import React from "react";
 import {
   Action,
   ActionPanel,
+  Icon,
   List,
   Clipboard,
   showToast,
@@ -15,6 +16,7 @@ import { analyzeClipboardAndSuggestScripts, getScriptSuggestionTooltip } from ".
 
 interface Preferences {
   showPreview: boolean;
+  customScriptsPath?: string;
 }
 
 interface ScriptInfo {
@@ -22,7 +24,7 @@ interface ScriptInfo {
   filename: string;
   description: string;
   tags: string;
-  icon: string;
+  icon: string | Icon;
   category: string;
   isSuggested?: boolean;
   suggestionConfidence?: number;
@@ -58,6 +60,9 @@ export default function BoopScriptsCommand() {
 
   async function loadScripts() {
     try {
+      // Reload custom scripts from disk to pick up changes
+      BoopScriptManager.reloadCustomScripts();
+
       // Try to get selected text first, fallback to clipboard
       let text: string = "";
       let source: "clipboard" | "selection" = "clipboard";
