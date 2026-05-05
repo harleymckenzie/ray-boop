@@ -4,6 +4,7 @@ import {
   ActionPanel,
   Icon,
   List,
+  LocalStorage,
   Clipboard,
   showToast,
   Toast,
@@ -13,6 +14,8 @@ import {
 import { useState, useEffect } from "react";
 import { BoopScriptManager } from "./utils/scriptManager";
 import { analyzeClipboardAndSuggestScripts, getScriptSuggestionTooltip } from "./utils/scriptSuggestions";
+
+const PINNED_SCRIPTS_KEY = "pinnedScripts";
 
 interface Preferences {
   showPreview: boolean;
@@ -52,11 +55,35 @@ export default function BoopScriptsCommand() {
   const [currentPreview, setCurrentPreview] = useState<string>("Select a script to see preview");
   const [currentInfo, setCurrentInfo] = useState<string | undefined>(undefined);
   const [currentError, setCurrentError] = useState<string | undefined>(undefined);
+  const [pinnedScripts, setPinnedScripts] = useState<Set<string>>(new Set());
   const preferences = getPreferenceValues<Preferences>();
 
   useEffect(() => {
+    loadPinnedScripts();
     loadScripts();
   }, []);
+
+  async function loadPinnedScripts() {
+    const stored = await LocalStorage.getItem<string>(PINNED_SCRIPTS_KEY);
+    if (stored) {
+      try {
+        setPinnedScripts(new Set(JSON.parse(stored)));
+      } catch {
+        setPinnedScripts(new Set());
+      }
+    }
+  }
+
+  async function togglePin(scriptFilename: string) {
+    const updated = new Set(pinnedScripts);
+    if (updated.has(scriptFilename)) {
+      updated.delete(scriptFilename);
+    } else {
+      updated.add(scriptFilename);
+    }
+    setPinnedScripts(updated);
+    await LocalStorage.setItem(PINNED_SCRIPTS_KEY, JSON.stringify([...updated]));
+  }
 
   async function loadScripts() {
     try {
@@ -337,8 +364,84 @@ export default function BoopScriptsCommand() {
     return `# ${script.name}\n\n${script.description}\n\n${script.isSuggested && script.suggestionConfidence ? `**Confidence:** ${Math.round(script.suggestionConfidence * 100)}%\n\n` : ""}${script.suggestionReasons && script.suggestionReasons.length > 0 ? `**Reasons:** ${script.suggestionReasons.join(", ")}\n\n` : ""}## Input\n\`\`\`\n${currentInputText || "No input text"}\n\`\`\`${shouldShowPreview ? `\n\n## Preview\n\`\`\`\n${previewText}\n\`\`\`` : ""}${infoText ? `\n\n## Info\n✅ **${infoText}**` : ""}${errorText ? `\n\n## Error\n❌ **${errorText}**` : ""}`;
   }
 
-  const suggestedScripts = scripts.filter((s) => s.isSuggested);
-  const otherScripts = scripts.filter((s) => !s.isSuggested);
+  function renderScriptItem(script: ScriptInfo, titlePrefix?: string) {
+    const isPinned = pinnedScripts.has(script.filename);
+
+    return React.createElement(List.Item, {
+      id: script.filename,
+      key: `${script.filename}-${selectedScript === script.filename ? String(currentPreview).substring(0, 20) : "unselected"}`,
+      title: titlePrefix ? `${titlePrefix} ${script.name}` : script.name,
+      subtitle: preferences.showPreview ? undefined : script.description,
+      icon: script.icon,
+      keywords: script.tags.split(",").map((tag) => tag.trim()),
+      accessories:
+        !preferences.showPreview && script.isSuggested && script.suggestionConfidence
+          ? [
+              {
+                text: `${Math.round(script.suggestionConfidence * 100)}%`,
+                tooltip: getScriptSuggestionTooltip({
+                  scriptKey: script.filename,
+                  confidence: script.suggestionConfidence,
+                  reasons: script.suggestionReasons || [],
+                }),
+              },
+            ]
+          : undefined,
+      detail: preferences.showPreview
+        ? React.createElement(List.Item.Detail, {
+            key: `${script.filename}-${selectedScript === script.filename ? currentPreview.length : 0}`,
+            markdown: getDetailMarkdown(script),
+          })
+        : undefined,
+      actions: React.createElement(
+        ActionPanel,
+        {},
+        inputSource === "selection"
+          ? React.createElement(Action, {
+              title: "Transform and Paste Back",
+              onAction: () => runScriptWithSmartOutput(script.filename, script.name),
+              icon: Icon.Pencil,
+            })
+          : React.createElement(Action, {
+              title: "Run Script on Text",
+              onAction: () => runScriptWithSmartOutput(script.filename, script.name),
+              icon: Icon.Play,
+            }),
+
+        inputSource === "selection"
+          ? React.createElement(Action, {
+              title: "Copy to Clipboard",
+              onAction: () => runScriptAndCopyToClipboard(script.filename, script.name),
+              icon: Icon.Clipboard,
+              shortcut: { modifiers: ["shift"], key: "enter" },
+            })
+          : React.createElement(Action, {
+              title: "Transform and Paste",
+              onAction: () => runScriptAndPaste(script.filename, script.name),
+              icon: Icon.Pencil,
+              shortcut: { modifiers: ["shift"], key: "enter" },
+            }),
+
+        React.createElement(Action, {
+          title: isPinned ? "Unpin Script" : "Pin Script",
+          onAction: () => togglePin(script.filename),
+          icon: isPinned ? Icon.PinDisabled : Icon.Pin,
+          shortcut: { modifiers: ["cmd", "shift"], key: "p" },
+        }),
+
+        React.createElement(Action, {
+          title: "Refresh",
+          onAction: () => loadScripts(),
+          icon: Icon.ArrowClockwise,
+          shortcut: { modifiers: ["cmd"], key: "r" },
+        }),
+      ),
+    });
+  }
+
+  const pinnedList = scripts.filter((s) => pinnedScripts.has(s.filename));
+  const suggestedScripts = scripts.filter((s) => s.isSuggested && !pinnedScripts.has(s.filename));
+  const otherScripts = scripts.filter((s) => !s.isSuggested && !pinnedScripts.has(s.filename));
 
   return React.createElement(
     List,
@@ -350,140 +453,34 @@ export default function BoopScriptsCommand() {
         : "Search Boop scripts...",
       onSelectionChange: handleSelectionChange,
     },
-    // Show suggested scripts section if there are any
-    ...(suggestedScripts.length > 0
+
+    // Pinned scripts section
+    ...(pinnedList.length > 0
       ? [
           React.createElement(List.Section, {
-            title: inputSource
-              ? `💡 Suggested for your ${inputSource === "selection" ? "selected text" : "clipboard content"} (${suggestedScripts.length})`
-              : `💡 Suggested (${suggestedScripts.length})`,
-            children: suggestedScripts.map((script) =>
-              React.createElement(List.Item, {
-                id: script.filename,
-                key: `${script.filename}-${selectedScript === script.filename ? String(currentPreview).substring(0, 20) : "unselected"}`,
-                title: `⭐ ${script.name}`,
-                subtitle: preferences.showPreview ? undefined : script.description,
-                icon: script.icon,
-                keywords: script.tags.split(",").map((tag) => tag.trim()),
-                accessories:
-                  !preferences.showPreview && script.suggestionConfidence
-                    ? [
-                        {
-                          text: `${Math.round(script.suggestionConfidence * 100)}%`,
-                          tooltip: getScriptSuggestionTooltip({
-                            scriptKey: script.filename,
-                            confidence: script.suggestionConfidence,
-                            reasons: script.suggestionReasons || [],
-                          }),
-                        },
-                      ]
-                    : undefined,
-                detail: preferences.showPreview
-                  ? React.createElement(List.Item.Detail, {
-                      key: `${script.filename}-${selectedScript === script.filename ? currentPreview.length : 0}`,
-                      markdown: getDetailMarkdown(script),
-                    })
-                  : undefined,
-                actions: React.createElement(
-                  ActionPanel,
-                  {},
-                  // Primary action based on input source
-                  inputSource === "selection"
-                    ? React.createElement(Action, {
-                        title: "Transform and Paste Back",
-                        onAction: () => runScriptWithSmartOutput(script.filename, script.name),
-                        icon: "📝",
-                      })
-                    : React.createElement(Action, {
-                        title: "Run Script on Text",
-                        onAction: () => runScriptWithSmartOutput(script.filename, script.name),
-                        icon: "🚀",
-                      }),
-
-                  // Secondary action - opposite of primary
-                  inputSource === "selection"
-                    ? React.createElement(Action, {
-                        title: "Copy to Clipboard",
-                        onAction: () => runScriptAndCopyToClipboard(script.filename, script.name),
-                        icon: "📋",
-                        shortcut: { modifiers: ["shift"], key: "enter" },
-                      })
-                    : React.createElement(Action, {
-                        title: "Transform and Paste",
-                        onAction: () => runScriptAndPaste(script.filename, script.name),
-                        icon: "📝",
-                        shortcut: { modifiers: ["shift"], key: "enter" },
-                      }),
-
-                  React.createElement(Action, {
-                    title: "Refresh Suggestions",
-                    onAction: () => loadScripts(),
-                    icon: "🔄",
-                    shortcut: { modifiers: ["cmd"], key: "r" },
-                  }),
-                ),
-              }),
-            ),
+            title: `Pinned (${pinnedList.length})`,
+            children: pinnedList.map((script) => renderScriptItem(script)),
           }),
         ]
       : []),
 
-    // Show all other scripts section
+    // Suggested scripts section
+    ...(suggestedScripts.length > 0
+      ? [
+          React.createElement(List.Section, {
+            title: inputSource
+              ? `Suggested for your ${inputSource === "selection" ? "selected text" : "clipboard content"} (${suggestedScripts.length})`
+              : `Suggested (${suggestedScripts.length})`,
+            children: suggestedScripts.map((script) => renderScriptItem(script)),
+          }),
+        ]
+      : []),
+
+    // All other scripts
     React.createElement(List.Section, {
-      title: suggestedScripts.length > 0 ? `All Scripts (${otherScripts.length})` : `Scripts (${scripts.length})`,
-      children: (suggestedScripts.length > 0 ? otherScripts : scripts).map((script) =>
-        React.createElement(List.Item, {
-          id: script.filename,
-          key: `${script.filename}-${selectedScript === script.filename ? String(currentPreview).substring(0, 20) : "unselected"}`,
-          title: script.name,
-          subtitle: preferences.showPreview ? undefined : script.description,
-          icon: script.icon,
-          keywords: script.tags.split(",").map((tag) => tag.trim()),
-          detail: preferences.showPreview
-            ? React.createElement(List.Item.Detail, {
-                key: `${script.filename}-${selectedScript === script.filename ? currentPreview.length : 0}`,
-                markdown: getDetailMarkdown(script),
-              })
-            : undefined,
-          actions: React.createElement(
-            ActionPanel,
-            {},
-            // Primary action based on input source
-            inputSource === "selection"
-              ? React.createElement(Action, {
-                  title: "Transform and Paste Back",
-                  onAction: () => runScriptWithSmartOutput(script.filename, script.name),
-                  icon: "📝",
-                })
-              : React.createElement(Action, {
-                  title: "Run Script on Text",
-                  onAction: () => runScriptWithSmartOutput(script.filename, script.name),
-                  icon: "🚀",
-                }),
-
-            // Secondary action - opposite of primary
-            inputSource === "selection"
-              ? React.createElement(Action, {
-                  title: "Copy to Clipboard",
-                  onAction: () => runScriptAndCopyToClipboard(script.filename, script.name),
-                  icon: "📋",
-                  shortcut: { modifiers: ["shift"], key: "enter" },
-                })
-              : React.createElement(Action, {
-                  title: "Transform and Paste",
-                  onAction: () => runScriptAndPaste(script.filename, script.name),
-                  icon: "📝",
-                  shortcut: { modifiers: ["shift"], key: "enter" },
-                }),
-
-            React.createElement(Action, {
-              title: "Refresh Suggestions",
-              onAction: () => loadScripts(),
-              icon: "🔄",
-              shortcut: { modifiers: ["cmd"], key: "r" },
-            }),
-          ),
-        }),
+      title: pinnedList.length > 0 || suggestedScripts.length > 0 ? `All Scripts (${otherScripts.length})` : `Scripts (${scripts.length})`,
+      children: (pinnedList.length > 0 || suggestedScripts.length > 0 ? otherScripts : scripts).map((script) =>
+        renderScriptItem(script),
       ),
     }),
   );
